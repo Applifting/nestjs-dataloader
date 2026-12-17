@@ -7,10 +7,20 @@ import {
   NestInterceptor,
   Type,
 } from '@nestjs/common';
-import { APP_INTERCEPTOR, ContextIdFactory, ModuleRef } from '@nestjs/core';
-import { GqlExecutionContext } from '@nestjs/graphql';
+import {
+  APP_INTERCEPTOR,
+  ContextId,
+  ContextIdFactory,
+  ModuleRef,
+} from '@nestjs/core';
+import { GqlContextType, GqlExecutionContext } from '@nestjs/graphql';
 import DataLoader from 'dataloader';
-import { Observable } from 'rxjs';
+import type { Observable } from 'rxjs';
+
+export type DataLoaderBatchFunction<ID, Type> = DataLoader.BatchLoadFn<
+  ID,
+  Type
+>;
 
 /**
  * This interface will be used to generate the initial data loader.
@@ -20,7 +30,7 @@ export interface NestDataLoader<ID, Type> {
   /**
    * Should return a new instance of dataloader each time
    */
-  getBatchFunction(): (keys: readonly ID[]) => PromiseLike<Type[]>;
+  getBatchFunction(): DataLoaderBatchFunction<ID, Type>;
 }
 
 /**
@@ -33,6 +43,52 @@ export interface NestDataLoader<ID, Type> {
  */
 export const NEST_LOADER_CONTEXT_KEY: string = 'NEST_LOADER_CONTEXT_KEY';
 
+/**
+ * Stored in the GraphQL context under `NEST_LOADER_CONTEXT_KEY` for each request.
+ */
+export interface NestLoaderContext {
+  contextId: ContextId;
+  getLoader<ID, T>(
+    type: Type<NestDataLoader<ID, T>>,
+  ): Promise<DataLoader<ID, T>>;
+}
+
+const createLoaderContext = (moduleRef: ModuleRef): NestLoaderContext => {
+  const contextId = ContextIdFactory.create();
+  const loaders = new Map<Type<unknown>, Promise<DataLoader<any, any>>>();
+
+  const createLoader = async <ID, T>(
+    type: Type<NestDataLoader<ID, T>>,
+  ): Promise<DataLoader<ID, T>> => {
+    let dataLoaderImplementation: NestDataLoader<ID, T>;
+    try {
+      dataLoaderImplementation = await moduleRef.resolve(type, contextId, {
+        strict: false,
+      });
+    } catch (e) {
+      throw new InternalServerErrorException(
+        `The loader ${type.name} is not provided`,
+        { cause: e },
+      );
+    }
+    return new DataLoader(dataLoaderImplementation.getBatchFunction());
+  };
+
+  return {
+    contextId,
+    getLoader: <ID, T>(
+      type: Type<NestDataLoader<ID, T>>,
+    ): Promise<DataLoader<ID, T>> => {
+      let loader = loaders.get(type);
+      if (loader === undefined) {
+        loader = createLoader(type);
+        loaders.set(type, loader);
+      }
+      return loader;
+    },
+  };
+};
+
 @Injectable()
 export class DataLoaderInterceptor implements NestInterceptor {
   constructor(private readonly moduleRef: ModuleRef) {}
@@ -40,34 +96,9 @@ export class DataLoaderInterceptor implements NestInterceptor {
    * @inheritdoc
    */
   intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
-    const graphqlExecutionContext = GqlExecutionContext.create(context);
-    const ctx = graphqlExecutionContext.getContext();
-
-    if (ctx[NEST_LOADER_CONTEXT_KEY] === undefined) {
-      ctx[NEST_LOADER_CONTEXT_KEY] = {
-        contextId: ContextIdFactory.create(),
-        getLoader: (type: string): Promise<NestDataLoader<any, any>> => {
-          if (ctx[type] === undefined) {
-            try {
-              ctx[type] = (async () => {
-                const dataLoaderImplementation = await this.moduleRef.resolve<
-                  NestDataLoader<any, any>
-                >(type, ctx[NEST_LOADER_CONTEXT_KEY].contextId, {
-                  strict: false,
-                });
-                return new DataLoader(
-                  dataLoaderImplementation.getBatchFunction(),
-                );
-              })();
-            } catch (e) {
-              throw new InternalServerErrorException(
-                `The loader ${type} is not provided` + e,
-              );
-            }
-          }
-          return ctx[type];
-        },
-      };
+    if (context.getType<GqlContextType>() === 'graphql') {
+      const ctx = GqlExecutionContext.create(context).getContext();
+      ctx[NEST_LOADER_CONTEXT_KEY] ??= createLoaderContext(this.moduleRef);
     }
     return next.handle();
   }
@@ -77,17 +108,19 @@ export class DataLoaderInterceptor implements NestInterceptor {
  * The decorator to be used within your graphql method.
  */
 export const Loader = createParamDecorator(
-  async (
+  (
     data: Type<NestDataLoader<any, any>>,
-    context: ExecutionContext & { [key: string]: any },
-  ) => {
-    const ctx: any = GqlExecutionContext.create(context).getContext();
-    if (ctx[NEST_LOADER_CONTEXT_KEY] === undefined) {
-      throw new InternalServerErrorException(`
-              You should provide interceptor ${DataLoaderInterceptor.name} globally with ${APP_INTERCEPTOR}
-            `);
+    context: ExecutionContext,
+  ): Promise<DataLoader<any, any>> => {
+    const ctx = GqlExecutionContext.create(context).getContext();
+    const loaderContext: NestLoaderContext | undefined =
+      ctx[NEST_LOADER_CONTEXT_KEY];
+    if (loaderContext === undefined) {
+      throw new InternalServerErrorException(
+        `You should provide interceptor ${DataLoaderInterceptor.name} globally with ${APP_INTERCEPTOR}`,
+      );
     }
-    return await ctx[NEST_LOADER_CONTEXT_KEY].getLoader(data);
+    return loaderContext.getLoader(data);
   },
 );
 
