@@ -153,5 +153,18 @@ describe("index.spec.ts", () => {
       expect(result).toEqual([{ id: "1" }, { id: "2" }, { id: "3" }]);
     });
 
+    it("should keep the order of the keys", () => {
+      const keys = ["b", "c", "a"];
+      const items = [{ id: "a" }, { id: "b" }, { id: "c" }];
+      const result = sortDataLoaderResultsByKey(keys, items, "id");
+      expect(result).toEqual([{ id: "b" }, { id: "c" }, { id: "a" }]);
+    });
+
+    it("should return undefined for keys without an item", () => {
+      const keys = ["1", "2", "3"];
+      const items = [{ id: "3" }, { id: "1" }];
+      const result = sortDataLoaderResultsByKey(keys, items, "id");
+      expect(result).toEqual([{ id: "1" }, undefined, { id: "3" }]);
+    });
   });
 });

@@ -125,18 +125,17 @@ export const Loader = createParamDecorator(
 );
 
 /**
- * Utility function that sorts the results of the data loader by the key so that it's always in the correct order.
+ * Utility function that orders the results of the data loader to match the keys,
+ * as DataLoader requires. Keys without a matching item get `undefined`.
  */
 export const sortDataLoaderResultsByKey = <
   T extends Record<string | number | symbol, any>,
 >(
-  keys: string[],
+  keys: readonly string[],
   items: T[],
   key: keyof T,
 ): T[] => {
   const keyToItemMap = new Map<string, T>();
   items.forEach((item) => keyToItemMap.set(item[key], item));
-  return keys
-    .map((id) => keyToItemMap.get(id) as T)
-    .sort((a, b) => a[key] - b[key]);
+  return keys.map((id) => keyToItemMap.get(id) as T);
 };
