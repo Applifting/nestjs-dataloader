@@ -17,6 +17,8 @@ This is a fork of krislefeber/nestjs-dataloader with the following changes:
 npm i @applifting-io/nestjs-dataloader
 ```
 
+It works with NestJS 10, 11 and 12 (`@nestjs/graphql` 12, 13 and 14). `@nestjs/common`, `@nestjs/core`, `@nestjs/graphql` and `rxjs` are peer dependencies, so the versions your app already uses are the ones the library uses.
+
 ## Usage
 
 ### NestDataLoader Creation
@@ -25,7 +27,11 @@ We start by implementing the `NestDataLoader` interface. This tells `DataLoader`
 
 ```typescript
 import { Injectable } from '@nestjs/common';
-import { NestDataLoader, DataLoaderBatchFunction } from '@applifting-io/nestjs-dataloader';
+import {
+  DataLoaderBatchFunction,
+  NestDataLoader,
+  sortDataLoaderResultsByKey,
+} from '@applifting-io/nestjs-dataloader';
 ...
 
 @Injectable()
@@ -33,7 +39,7 @@ export class AccountLoader implements NestDataLoader<string, Account> {
   constructor(private readonly accountService: AccountService) { }
 
   getBatchFunction(): DataLoaderBatchFunction<string, Account> {
-    return (keys: string[]) => {
+    return async (keys: readonly string[]) => {
       const results = await this.accountService.findByIds(keys);
       return sortDataLoaderResultsByKey(keys, results, "id");
     };
@@ -50,7 +56,7 @@ For each NestDataLoader we create, we need to provide it to our module.
 ```typescript
 import { Module } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
-import { DataLoaderInterceptor } from 'nestjs-dataloader'
+import { DataLoaderInterceptor } from '@applifting-io/nestjs-dataloader';
 ...
 
 @Module({
@@ -72,8 +78,8 @@ export class ResolversModule { }
 Now that we have a dataloader and our module is aware of it, we need to pass it as a parameter to an endpoint in our graphQL resolver.
 
 ```typescript
-import * as DataLoader from 'dataloader';
-import { Loader } from 'nestjs-dataloader';
+import DataLoader from 'dataloader';
+import { Loader } from '@applifting-io/nestjs-dataloader';
 ...
 
 @Resolver(Account)
@@ -82,7 +88,7 @@ export class AccountResolver {
     @Query(() => [Account])
     public getAccounts(
         @Args({ name: 'ids', type: () => [String] }) ids: string[],
-        @Loader(AccountLoader) accountLoader: DataLoader<Account['id'], Account>): Promise<Account[]> {
+        @Loader(AccountLoader) accountLoader: DataLoader<Account['id'], Account>): Promise<Array<Account | Error>> {
         return accountLoader.loadMany(ids);
     }
 }
